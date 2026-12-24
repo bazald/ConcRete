@@ -22,7 +22,7 @@ namespace Zeni::Concurrency {
 
     ~Queue() noexcept {
       std::atomic_thread_fence(std::memory_order_acquire);
-      Node * head = m_head.load(std::memory_order_relaxed);
+      Node * head = m_head.load(std::memory_order_acquire);
       while (head) {
         Node * const next = head->next.load(std::memory_order_relaxed);
         TYPE * const value_ptr = head->value_ptr.load(std::memory_order_relaxed);
@@ -42,7 +42,7 @@ namespace Zeni::Concurrency {
 
     //int64_t size() const {
     //  int64_t sz = 0;
-    //  Node * head = m_head.load(std::memory_order_relaxed);
+    //  Node * head = m_head.load(std::memory_order_acquire);
     //  for (;;) {
     //    Node * const next = head->next.load(std::memory_order_relaxed);
     //    if (!next || !head->value_ptr.load(std::memory_order_relaxed))
@@ -62,18 +62,18 @@ namespace Zeni::Concurrency {
     }
 
     bool try_pop(TYPE &value) {
-      m_writers.fetch_add(1, std::memory_order_relaxed);
-      Node * head = m_head.load(std::memory_order_relaxed);
+      m_writers.fetch_add(1, std::memory_order_seq_cst);
+      Node * head = m_head.load(std::memory_order_acquire);
       TYPE * value_ptr;
       if (POP_ASSISTS_PUSH) {
         Node * new_tail = nullptr;
         for (;;) {
           value_ptr = head->value_ptr.load();
           if (!value_ptr) {
-            m_writers.fetch_sub(1, std::memory_order_relaxed);
+            m_writers.fetch_sub(1, std::memory_order_seq_cst);
             return false;
           }
-          Node * next = head->next.load(std::memory_order_relaxed);
+          Node * next = head->next.load(std::memory_order_acquire);
           if (!next) {
             if (!new_tail) {
               new_tail = new Node;
@@ -85,28 +85,28 @@ namespace Zeni::Concurrency {
             else {
               delete new_tail;
               new_tail = nullptr;
-              head = m_head.load(std::memory_order_relaxed);
+              head = m_head.load(std::memory_order_acquire);
               continue;
             }
           }
-          if (m_head.compare_exchange_strong(head, next, std::memory_order_relaxed, std::memory_order_relaxed))
+          if (m_head.compare_exchange_strong(head, next, std::memory_order_seq_cst, std::memory_order_acquire))
             break;
         }
         delete new_tail;
       }
       else {
         for (;;) {
-          Node * next = head->next.load(std::memory_order_relaxed);
+          Node * next = head->next.load(std::memory_order_acquire);
           if (!next) {
-            m_writers.fetch_sub(1, std::memory_order_relaxed);
+            m_writers.fetch_sub(1, std::memory_order_seq_cst);
             return false;
           }
-          if (m_head.compare_exchange_strong(head, next, std::memory_order_relaxed, std::memory_order_relaxed))
+          if (m_head.compare_exchange_strong(head, next, std::memory_order_seq_cst, std::memory_order_acquire))
             break;
         }
         value_ptr = head->value_ptr.load();
       }
-      if (m_writers.fetch_sub(1, std::memory_order_relaxed) == 1)
+      if (m_writers.fetch_sub(1, std::memory_order_seq_cst) == 1)
         delete head;
       else
         Reclamation_Stack::push(head);
@@ -120,16 +120,16 @@ namespace Zeni::Concurrency {
   private:
     void push(TYPE * const value_ptr) {
       //m_size.fetch_add(1, std::memory_order_relaxed);
-      m_writers.fetch_add(1, std::memory_order_relaxed);
+      m_writers.fetch_add(1, std::memory_order_seq_cst);
       Node * new_tail = new Node;
       std::atomic_thread_fence(std::memory_order_release);
-      Node * old_tail = m_tail.load(std::memory_order_relaxed);
+      Node * old_tail = m_tail.load(std::memory_order_acquire);
       for (;;) {
         TYPE * empty = nullptr;
-        if (old_tail->value_ptr.compare_exchange_strong(empty, value_ptr, std::memory_order_relaxed, std::memory_order_relaxed)) {
+        if (old_tail->value_ptr.compare_exchange_strong(empty, value_ptr, std::memory_order_release, std::memory_order_relaxed)) {
           if (!push_pointers_push(old_tail, new_tail))
             delete new_tail;
-          m_writers.fetch_sub(1, std::memory_order_relaxed);
+          m_writers.fetch_sub(1, std::memory_order_seq_cst);
           return;
         }
         else {
@@ -144,12 +144,12 @@ namespace Zeni::Concurrency {
     // Return true if new tail pointer is used, otherwise false
     bool push_pointers_pop(Node * old_tail, Node * &new_tail) {
       Node * next = nullptr;
-      if (old_tail->next.compare_exchange_strong(next, new_tail, std::memory_order_relaxed, std::memory_order_relaxed)) {
-        m_tail.compare_exchange_strong(old_tail, new_tail, std::memory_order_relaxed, std::memory_order_relaxed);
+      if (old_tail->next.compare_exchange_strong(next, new_tail, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        m_tail.compare_exchange_strong(old_tail, new_tail, std::memory_order_acq_rel, std::memory_order_acquire);
         return true;
       }
       else {
-        m_tail.compare_exchange_strong(old_tail, next, std::memory_order_relaxed, std::memory_order_relaxed);
+        m_tail.compare_exchange_strong(old_tail, next, std::memory_order_acq_rel, std::memory_order_acquire);
         return false;
       }
     }
@@ -157,12 +157,12 @@ namespace Zeni::Concurrency {
     // Return true if new tail pointer is used, otherwise false
     bool push_pointers_push(Node * &old_tail, Node * new_tail) {
       Node * next = nullptr;
-      if (old_tail->next.compare_exchange_strong(next, new_tail, std::memory_order_relaxed, std::memory_order_relaxed)) {
-        m_tail.compare_exchange_strong(old_tail, new_tail, std::memory_order_relaxed, std::memory_order_relaxed);
+      if (old_tail->next.compare_exchange_strong(next, new_tail, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        m_tail.compare_exchange_strong(old_tail, new_tail, std::memory_order_acq_rel, std::memory_order_acquire);
         return true;
       }
       else {
-        m_tail.compare_exchange_strong(old_tail, next, std::memory_order_relaxed, std::memory_order_relaxed);
+        m_tail.compare_exchange_strong(old_tail, next, std::memory_order_acq_rel, std::memory_order_acquire);
         return false;
       }
     }
